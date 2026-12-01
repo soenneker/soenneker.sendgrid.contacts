@@ -45,8 +45,8 @@
 
     <ItemGroup>
         <PackageReference Include="Kevlar" Version="1.5.2" />
-        <PackageReference Include="Soenneker.Extensions.Enumerable.String" Version="11.0.1530" />
-        <PackageReference Include="Soenneker.SendGrid.OpenApiClientUtil" Version="11.0.237" />
-        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2805" />
+        <PackageReference Include="Soenneker.Extensions.Enumerable.String" Version="11.0.1531" />
+        <PackageReference Include="Soenneker.SendGrid.OpenApiClientUtil" Version="11.0.238" />
+        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2807" />
     </ItemGroup>
 </Project>
