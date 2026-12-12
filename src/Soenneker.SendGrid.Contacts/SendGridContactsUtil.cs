@@ -13,7 +13,7 @@ using Soenneker.Utils.Json;
 using System.Collections.Generic;
 using Soenneker.Extensions.Enumerable.String;
 using Soenneker.SendGrid.Contacts.Responses;
-using Kevlar;
+using Soenneker.Utils.Retry;
 using System;
 using System.Linq;
 using System.IO;
@@ -66,31 +66,23 @@ public sealed class SendGridContactsUtil : ISendGridContactsUtil
     {
         _logger.LogInformation("*** WaitForSendGridContact *** Verifying email ({email}) for list ({listId})", email, listId);
 
-        SendGridContactGetResponse? contact = null;
-
         await Task.Delay(15000, cancellationToken).NoSync();
 
         try
         {
-            Shield retryShield = Shield.When<Exception>()
-                .Retry(options =>
+            var retryPolicy = new RetryPolicy(5, Backoff.Custom(static attempt => TimeSpan.FromSeconds(5 + Math.Pow(2, attempt))
+                + TimeSpan.FromMilliseconds(RandomUtil.Next(0, 3000))))
+            {
+                OnRetry = retry =>
                 {
-                    options.MaxRetries = 5;
-                    options.Backoff = Backoff.Custom(static attempt => TimeSpan.FromSeconds(5 + Math.Pow(2, attempt))
-                        + TimeSpan.FromMilliseconds(RandomUtil.Next(0, 3000)));
-                    options.OnRetry = retry =>
-                    {
-                        _logger.LogDebug(retry.Exception,
-                            "*** InternalWaitOnSendGridContact *** Failed to find SendGrid contact ({email}). Trying again in {delay}s ... count: {retryCount}",
-                            email, retry.Delay.TotalSeconds, retry.AttemptNumber + 1);
-                        return default;
-                    };
-                });
+                    _logger.LogDebug(retry.Exception,
+                        "*** InternalWaitOnSendGridContact *** Failed to find SendGrid contact ({email}). Trying again in {delay}s ... count: {retryCount}",
+                        email, retry.Delay.TotalSeconds, retry.AttemptNumber + 1);
+                    return default;
+                }
+            };
 
-            await retryShield.ExecuteAsync(async token => { contact = await InternalWaitOnSendGridContact(email, listId, token).NoSync(); }, cancellationToken)
-                             .NoSync();
-
-            return contact;
+            return await retryPolicy.RunAsync(token => InternalWaitOnSendGridContact(email, listId, token), cancellationToken).NoSync();
         }
         catch (Exception e)
         {
