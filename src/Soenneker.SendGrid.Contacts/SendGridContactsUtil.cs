@@ -75,9 +75,10 @@ public sealed class SendGridContactsUtil : ISendGridContactsUtil
             {
                 OnRetry = retry =>
                 {
-                    _logger.LogDebug(retry.Exception,
-                        "*** InternalWaitOnSendGridContact *** Failed to find SendGrid contact ({email}). Trying again in {delay}s ... count: {retryCount}",
-                        email, retry.Delay.TotalSeconds, retry.AttemptNumber + 1);
+                    if (_logger.IsEnabled(LogLevel.Debug))
+                        _logger.LogDebug(retry.Exception,
+                            "*** InternalWaitOnSendGridContact *** Failed to find SendGrid contact ({email}). Trying again in {delay}s ... count: {retryCount}",
+                            email, retry.Delay.TotalSeconds, retry.AttemptNumber + 1);
                     return default;
                 }
             };
