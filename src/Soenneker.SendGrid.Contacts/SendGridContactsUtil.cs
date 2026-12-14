@@ -5,7 +5,6 @@ using Microsoft.Kiota.Serialization.Json;
 using Soenneker.SendGrid.OpenApiClient.Models;
 using Soenneker.SendGrid.OpenApiClient.Tsg_mc_contacts_v3.V3.Marketing.Contacts;
 using System.Text.Json;
-using System.Text;
 using Soenneker.SendGrid.Contacts.Abstract;
 using Soenneker.SendGrid.Contacts.Requests;
 using System.Threading.Tasks;
@@ -42,10 +41,10 @@ public sealed class SendGridContactsUtil : ISendGridContactsUtil
 
     public async ValueTask<SendGridContactsJobResponse> AddOrUpdate(SendGridContactsRequest request, CancellationToken cancellationToken = default)
     {
-        string? json = JsonUtil.Serialize(request, LibraryJsonContext.Get<SendGridContactsRequest>());
+        byte[] json = JsonUtil.SerializeToUtf8Bytes(request, LibraryJsonContext.Get<SendGridContactsRequest>());
 
         ContactsRequestBuilder contacts = await GetContacts(cancellationToken).NoSync();
-        using var body = new StringStream(json!, Encoding.UTF8);
+        using var body = new MemoryStream(json, writable: false);
         IParseNode root = await new JsonParseNodeFactory().GetRootParseNodeAsync("application/json", body, cancellationToken).NoSync();
         UpdateContactRequest payload = root.GetObjectValue(UpdateContactRequest.CreateFromDiscriminatorValue)!;
         UpdateContact202Response? response = await contacts.PutAsync(payload, cancellationToken: cancellationToken).NoSync();
