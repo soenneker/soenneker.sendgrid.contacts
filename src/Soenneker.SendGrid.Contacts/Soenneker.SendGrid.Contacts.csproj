@@ -47,6 +47,6 @@
         <PackageReference Include="Soenneker.Utils.Retry" Version="11.0.1" />
         <PackageReference Include="Soenneker.Extensions.Enumerable.String" Version="11.0.1566" />
         <PackageReference Include="Soenneker.SendGrid.OpenApiClientUtil" Version="11.0.276" />
-        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2862" />
+        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2868" />
     </ItemGroup>
 </Project>
