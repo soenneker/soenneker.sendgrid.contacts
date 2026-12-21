@@ -28,15 +28,26 @@ namespace Soenneker.SendGrid.Contacts;
 
 public sealed class SendGridContactsUtil : ISendGridContactsUtil
 {
+    private static readonly Action<ILogger, string?, string?, Exception?> _logWait =
+        LoggerMessage.Define<string?, string?>(LogLevel.Information, default, "*** WaitForSendGridContact *** Verifying email ({email}) for list ({listId})");
+    private static readonly Action<ILogger, string?, double, int, Exception?> _logRetry =
+        LoggerMessage.Define<string?, double, int>(LogLevel.Debug, default, "*** InternalWaitOnSendGridContact *** Failed to find SendGrid contact ({email}). Trying again in {delay}s ... count: {retryCount}", new LogDefineOptions { SkipEnabledCheck = true });
+    private static readonly Action<ILogger, string?, Exception?> _logFailed =
+        LoggerMessage.Define<string?>(LogLevel.Critical, default, "*** WaitForSendGridContact *** Failed to wait on lead contact creation ({email}), there may be an issue");
+
     private readonly ISendGridOpenApiClientUtil _sendGridOpenApiClientUtil;
     private readonly ILogger<SendGridContactsUtil> _logger;
     private readonly string _contactsUrl;
+    private readonly string _searchUrl;
+    private readonly string _searchEmailsUrl;
 
     public SendGridContactsUtil(ISendGridOpenApiClientUtil sendGridOpenApiClientUtil, ILogger<SendGridContactsUtil> logger, IConfiguration configuration)
     {
         _sendGridOpenApiClientUtil = sendGridOpenApiClientUtil;
         _logger = logger;
         _contactsUrl = $"{(configuration["SendGrid:ClientBaseUrl"] ?? "https://api.sendgrid.com").TrimEnd('/')}/v3/marketing/contacts";
+        _searchUrl = _contactsUrl + "/search";
+        _searchEmailsUrl = _searchUrl + "/emails";
     }
 
     public async ValueTask<SendGridContactsJobResponse> AddOrUpdate(SendGridContactsRequest request, CancellationToken cancellationToken = default)
@@ -44,10 +55,16 @@ public sealed class SendGridContactsUtil : ISendGridContactsUtil
         byte[] json = JsonUtil.SerializeToUtf8Bytes(request, LibraryJsonContext.Get<SendGridContactsRequest>());
 
         ContactsRequestBuilder contacts = await GetContacts(cancellationToken).NoSync();
-        using var body = new MemoryStream(json, writable: false);
-        IParseNode root = await new JsonParseNodeFactory().GetRootParseNodeAsync("application/json", body, cancellationToken).NoSync();
+        cancellationToken.ThrowIfCancellationRequested();
+        IParseNode root = new JsonParseNode(JsonElement.Parse(json));
         UpdateContactRequest payload = root.GetObjectValue(UpdateContactRequest.CreateFromDiscriminatorValue)!;
-        UpdateContact202Response? response = await contacts.PutAsync(payload, cancellationToken: cancellationToken).NoSync();
+        UpdateContact202Response? response = await contacts.WithUrl(_contactsUrl).PutAsync(payload, cancellationToken: cancellationToken).NoSync();
+        if (response?.JobId is { } jobId)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return new SendGridContactsJobResponse { JobId = jobId };
+        }
+
         return await DeserializeBody<SendGridContactsJobResponse>(response, cancellationToken).NoSync();
     }
 
@@ -63,7 +80,7 @@ public sealed class SendGridContactsUtil : ISendGridContactsUtil
 
     private async ValueTask<SendGridContactGetResponse?> WaitForSendGridContact(string email, string? listId = null, CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("*** WaitForSendGridContact *** Verifying email ({email}) for list ({listId})", email, listId);
+        _logWait(_logger, email, listId, null);
 
         await Task.Delay(15000, cancellationToken).NoSync();
 
@@ -75,9 +92,7 @@ public sealed class SendGridContactsUtil : ISendGridContactsUtil
                 OnRetry = retry =>
                 {
                     if (_logger.IsEnabled(LogLevel.Debug))
-                        _logger.LogDebug(retry.Exception,
-                            "*** InternalWaitOnSendGridContact *** Failed to find SendGrid contact ({email}). Trying again in {delay}s ... count: {retryCount}",
-                            email, retry.Delay.TotalSeconds, retry.AttemptNumber + 1);
+                        _logRetry(_logger, email, retry.Delay.TotalSeconds, retry.AttemptNumber + 1, retry.Exception);
                     return default;
                 }
             };
@@ -86,7 +101,7 @@ public sealed class SendGridContactsUtil : ISendGridContactsUtil
         }
         catch (Exception e)
         {
-            _logger.LogCritical(e, "*** WaitForSendGridContact *** Failed to wait on lead contact creation ({email}), there may be an issue", email);
+            _logFailed(_logger, email, e);
         }
 
         return null;
@@ -117,7 +132,7 @@ public sealed class SendGridContactsUtil : ISendGridContactsUtil
         string commaSeparatedIds = ids.ToCommaSeparatedString();
 
         ContactsRequestBuilder contacts = await GetContacts(cancellationToken).NoSync();
-        DeleteContact202Response? response = await contacts.WithUrl($"{contacts.ToGetRequestInformation().URI}?ids={Uri.EscapeDataString(commaSeparatedIds)}")
+        DeleteContact202Response? response = await contacts.WithUrl($"{_contactsUrl}?ids={Uri.EscapeDataString(commaSeparatedIds)}")
             .DeleteAsync(cancellationToken: cancellationToken).NoSync();
         return await DeserializeBody<SendGridContactsJobResponse>(response, cancellationToken).NoSync();
     }
@@ -125,7 +140,7 @@ public sealed class SendGridContactsUtil : ISendGridContactsUtil
     public async ValueTask<SendGridContactsJobResponse> DeleteAll(CancellationToken cancellationToken = default)
     {
         ContactsRequestBuilder contacts = await GetContacts(cancellationToken).NoSync();
-        DeleteContact202Response? response = await contacts.WithUrl($"{contacts.ToGetRequestInformation().URI}?delete_all_contacts=true")
+        DeleteContact202Response? response = await contacts.WithUrl($"{_contactsUrl}?delete_all_contacts=true")
             .DeleteAsync(cancellationToken: cancellationToken).NoSync();
         return await DeserializeBody<SendGridContactsJobResponse>(response, cancellationToken).NoSync();
     }
@@ -133,20 +148,19 @@ public sealed class SendGridContactsUtil : ISendGridContactsUtil
     public async ValueTask<SendGridContactGetResponse> Get(string id, CancellationToken cancellationToken = default)
     {
         ContactsRequestBuilder contacts = await GetContacts(cancellationToken).NoSync();
-        var response = await contacts[id].WithUrl($"{contacts.ToGetRequestInformation().URI}/{Uri.EscapeDataString(id)}")
+        var response = await contacts[id].WithUrl($"{_contactsUrl}/{Uri.EscapeDataString(id)}")
             .GetAsync(cancellationToken: cancellationToken).NoSync();
         return await DeserializeBody<SendGridContactGetResponse>(response, cancellationToken).NoSync();
     }
 
     public async ValueTask<SendGridContactsSearchResponse> Search(string email, string? listId = null, CancellationToken cancellationToken = default)
     {
-        string query = $"email = '{email}'";
-
-        if (listId != null)
-            query += $" AND CONTAINS(list_ids, '{listId}')";
+        string query = listId is null
+            ? $"email = '{email}'"
+            : $"email = '{email}' AND CONTAINS(list_ids, '{listId}')";
 
         ContactsRequestBuilder contacts = await GetContacts(cancellationToken).NoSync();
-        SearchContact200Response? response = await contacts.Search.WithUrl($"{contacts.ToGetRequestInformation().URI}/search")
+        SearchContact200Response? response = await contacts.Search.WithUrl(_searchUrl)
             .PostAsync(new SearchContactRequest { Query = query }, cancellationToken: cancellationToken).NoSync();
         return await DeserializeBody<SendGridContactsSearchResponse>(response, cancellationToken).NoSync();
     }
@@ -154,17 +168,21 @@ public sealed class SendGridContactsUtil : ISendGridContactsUtil
     public async ValueTask<SendGridContactsSearchResponse> Get(List<string> emails, CancellationToken cancellationToken = default)
     {
         ContactsRequestBuilder contacts = await GetContacts(cancellationToken).NoSync();
-        ListContactByEmail200Response? response = await contacts.Search.Emails.WithUrl($"{contacts.ToGetRequestInformation().URI}/search/emails")
+        ListContactByEmail200Response? response = await contacts.Search.Emails.WithUrl(_searchEmailsUrl)
             .PostAsync(new ListContactByEmailRequest { Emails = emails }, cancellationToken: cancellationToken).NoSync();
 
         using var writer = new JsonSerializationWriter();
         writer.WriteObjectValue(null, response ?? throw new InvalidOperationException("SendGrid returned an empty response body."));
         await using Stream stream = writer.GetSerializedContent();
-        using JsonDocument document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).NoSync();
+        cancellationToken.ThrowIfCancellationRequested();
+        using JsonDocument document = stream is MemoryStream { Position: 0 } memory && memory.TryGetBuffer(out ArraySegment<byte> buffer)
+            ? JsonDocument.Parse(buffer.AsMemory())
+            : await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).NoSync();
         var result = new List<SendGridContactGetResponse>();
 
         if (document.RootElement.TryGetProperty("result", out JsonElement results))
         {
+            result.EnsureCapacity(results.GetPropertyCount());
             foreach (JsonProperty entry in results.EnumerateObject())
             {
                 if (entry.Value.TryGetProperty("contact", out JsonElement contact) && contact.ValueKind == JsonValueKind.Object)
@@ -179,7 +197,7 @@ public sealed class SendGridContactsUtil : ISendGridContactsUtil
     {
         SendGridOpenApiClient client = await _sendGridOpenApiClientUtil.Get(cancellationToken).NoSync();
         // Override the merged specification's document prefix with the actual SendGrid API route.
-        return client.Tsg_mc_contacts_v3.V3.Marketing.Contacts.WithUrl(_contactsUrl);
+        return client.Tsg_mc_contacts_v3.V3.Marketing.Contacts;
     }
 
     private async ValueTask<T> DeserializeBody<T>(IParsable? response, CancellationToken cancellationToken)
